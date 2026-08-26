@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <title>Couples Tower</title>
+  <style>
+    * {
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    body {
+      margin: 0;
+      overflow: hidden;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #1a1a2e;
+      height: 100dvh; /* Mobile browser URL bar fix */
+    }
+    #canvas-container { width: 100vw; height: 100dvh; }
+    
+    #task-overlay {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(255, 255, 255, 0.96);
+      padding: 30px 20px;
+      border-radius: 16px;
+      text-align: center;
+      display: none;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+      pointer-events: auto;
+      z-index: 10;
+      width: 80vw;
+      max-width: 400px;
+      box-sizing: border-box;
+    }
+    #task-overlay h2 { margin-top: 0; color: #333; font-size: 1.5rem; }
+    #task-text { font-size: 1.1rem; color: #555; margin-bottom: 25px; line-height: 1.4; }
+    button {
+      padding: 16px 32px;
+      font-size: 18px;
+      cursor: pointer;
+      border: none;
+      background: #e94560;
+      color: white;
+      border-radius: 8px;
+      font-weight: bold;
+      width: 100%;
+      transition: background 0.3s;
+    }
+    button:active { background: #d03050; }
+    
+    #instructions {
+      position: absolute;
+      top: 15px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: white;
+      pointer-events: none;
+      z-index: 5;
+      background: rgba(0,0,0,0.65);
+      padding: 10px 18px;
+      border-radius: 20px;
+      text-align: center;
+      font-size: 0.85rem;
+      letter-spacing: 0.5px;
+      width: 80%;
+      max-width: 350px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="instructions">
+    1 finger drag to rotate | Pinch to zoom | Tap a block to pull
+  </div>
+
+  <div id="task-overlay">
+    <h2>Block Pulled!</h2>
+    <p id="task-text">Task goes here</p>
+    <button id="close-btn">Accept Task</button>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tween.js/18.6.4/tween.umd.js"></script>
+
+  <script>
+    let gameTasks = [];
+    const blocks = [];
+
+    // Cache UI references
+    const taskOverlayEl = document.getElementById('task-overlay');
+    const taskTextEl = document.getElementById('task-text');
+    const closeBtnEl = document.getElementById('close-btn');
+
+    // 1. SCENE SETUP
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a2e);
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(14, 14, 14);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 5, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+    controls.update();
+
+    // Lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+    dirLight.position.set(10, 20, 15);
+    scene.add(dirLight);
+
+    // Helper: Fisher-Yates Shuffle
+    function shuffleArray(array) {
+      for (let i = array.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [array[i], array[j]] = [array[j], array[i]];
+      }
+    }
+
+    // 2. FETCH TASKS & BUILD TOWER
+    async function initGame() {
+      try {
+        const response = await fetch('tasks.json');
+        if (!response.ok) throw new Error('Network response was not ok');
+        gameTasks = await response.json();
+        shuffleArray(gameTasks);
+      } catch (error) {
+        console.warn("Could not load tasks.json, falling back to defaults.", error);
+      }
+      buildTower();
+    }
+
+    function buildTower() {
+      const blockW = 1, blockH = 0.5, blockD = 3.1;
+      const gap = 0.02;
+      
+      // Shared geometry and materials to optimize WebGL memory & state switches
+      const geometry = new THREE.BoxGeometry(blockW, blockH, blockD);
+      const sharedMaterial = new THREE.MeshLambertMaterial({ color: 0xdeb887 });
+      const edgesGeometry = new THREE.EdgesGeometry(geometry);
+      const lineMaterial = new THREE.LineBasicMaterial({ color: 0x8b5a2b, linewidth: 1 });
+
+      let taskIndex = 0;
+
+      for (let level = 0; level < 20; level++) {
+        const y = level * (blockH + gap);
+        const isEven = level % 2 === 0;
+
+        for (let i = 0; i < 3; i++) {
+          // Re-use shared material instead of .clone()
+          const mesh = new THREE.Mesh(geometry, sharedMaterial.clone());
+          
+          const line = new THREE.LineSegments(edgesGeometry, lineMaterial);
+          mesh.add(line);
+
+          mesh.userData.task = gameTasks[taskIndex] || `Task #${taskIndex + 1}`;
+          mesh.userData.isPulled = false;
+          
+          const offset = (i - 1) * (blockW + gap);
+
+          if (isEven) {
+            mesh.position.set(offset, y, 0);
+            mesh.userData.slideAxis = 'z'; 
+          } else {
+            mesh.rotation.y = Math.PI / 2;
+            mesh.position.set(0, y, offset);
+            mesh.userData.slideAxis = 'x';
+          }
+          
+          scene.add(mesh);
+          blocks.push(mesh);
+          taskIndex++;
+        }
+      }
+    }
+
+    // 3. TOUCH & TAP HANDLING
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+    });
+
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      const deltaX = Math.abs(e.clientX - touchStartX);
+      const deltaY = Math.abs(e.clientY - touchStartY);
+
+      if (deltaX > 6 || deltaY > 6) return;
+
+      mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+      mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+      raycaster.setFromCamera(mouse, camera);
+      const intersects = raycaster.intersectObjects(blocks);
+
+      if (intersects.length > 0) {
+        const block = intersects[0].object;
+        if (!block.userData.isPulled) {
+          pullBlock(block);
+        }
+      }
+    });
+
+    function pullBlock(block) {
+      block.userData.isPulled = true;
+      block.material.color.set(0xffa07a);
+
+      const targetPos = { x: block.position.x, z: block.position.z };
+      
+      if (block.userData.slideAxis === 'z') {
+        targetPos.z += 4; 
+      } else {
+        targetPos.x += 4; 
+      }
+
+      new TWEEN.Tween(block.position)
+        .to(targetPos, 600)
+        .easing(TWEEN.Easing.Quadratic.Out)
+        .onComplete(() => {
+          showTaskUI(block.userData.task);
+          scene.remove(block);
+          
+          // Memory Cleanup: Dispose of individual mesh resources
+          if (block.material) block.material.dispose();
+          
+          const index = blocks.indexOf(block);
+          if (index > -1) {
+            blocks.splice(index, 1);
+          }
+        })
+        .start();
+    }
+
+    // 4. UI HANDLING
+    function showTaskUI(taskText) {
+      taskTextEl.innerText = taskText;
+      taskOverlayEl.style.display = 'block';
+    }
+
+    closeBtnEl.addEventListener('click', () => {
+      taskOverlayEl.style.display = 'none';
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    });
+
+    // 5. ANIMATION LOOP
+    function animate(time) {
+      requestAnimationFrame(animate);
+      controls.update();
+      TWEEN.update(time); // Pass DOMHighResTimeStamp for frame-rate consistency
+      renderer.render(scene, camera);
+    }
+    
+    initGame();
+    animate();
+  </script>
+</body>
+</html>
